@@ -1630,9 +1630,9 @@
         if (navigator.onLine) {
           const client = await ensureSupabase();
           if (client) {
-            const res = await client.from('orders').update(payload).eq('code', code).catch(() => ({ error: true }));
+            let res = { error: true }; try { res = await client.from('orders').update(payload).eq('code', code); } catch {}
             if (res && res.error) {
-              const r2 = await client.from('orders').update(fallbackPayload).eq('code', code).catch(() => ({ error: true }));
+              let r2 = { error: true }; try { r2 = await client.from('orders').update(fallbackPayload).eq('code', code); } catch {}
               if (r2 && r2.error) enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
             }
           } else {
@@ -1688,8 +1688,9 @@
           state.lastGpsPush = now;
           const eta = calcEtaMinutes(onway[0]);
           const codes = onway.map(o => o.code);
-          client.from('orders').update({ courier_lat: state.curLat, courier_lng: state.curLng, courier_eta_min: eta }).in('code', codes)
-            .catch(() => client.from('orders').update({ courier_lat: state.curLat, courier_lng: state.curLng }).in('code', codes).catch(() => {}));
+          Promise.resolve(client.from('orders').update({ courier_lat: state.curLat, courier_lng: state.curLng, courier_eta_min: eta }).in('code', codes))
+            .then(r => { if (r && r.error) Promise.resolve(client.from('orders').update({ courier_lat: state.curLat, courier_lng: state.curLng }).in('code', codes)).catch(() => {}); })
+            .catch(() => {});
         }, () => {
           state.gpsLive = false; renderControls(); toast('Konum izni alınamadı');
         }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 10000 });
@@ -1926,7 +1927,7 @@
         if (mem) mem.deliveryPhoto = dataUrl;
         if (navigator.onLine) {
           const client = await ensureSupabase();
-          if (client) client.from('orders').update({ delivery_photo: dataUrl }).eq('code', code).catch(() => enqueueSync({ table: 'orders_update', code, payload: { delivery_photo: dataUrl } }));
+          if (client) Promise.resolve(client.from('orders').update({ delivery_photo: dataUrl }).eq('code', code)).then(r => { if (r && r.error) enqueueSync({ table: 'orders_update', code, payload: { delivery_photo: dataUrl } }); }).catch(() => enqueueSync({ table: 'orders_update', code, payload: { delivery_photo: dataUrl } }));
         } else enqueueSync({ table: 'orders_update', code, payload: { delivery_photo: dataUrl } });
         toast('Fotoğraf eklendi');
         render();
@@ -1950,7 +1951,7 @@
         const msg = '[Kurye: ' + (state.profile.name || 'Kurye') + '] ' + state.selectedIssueReason + (extra ? (' — ' + extra) : '');
         if (navigator.onLine) {
           const client = await ensureSupabase();
-          if (client) await client.from('support_tickets').insert([{ order_code: state.activeIssueCode, message: msg }]).catch(() => enqueueSync({ table: 'support_tickets', payload: { order_code: state.activeIssueCode, message: msg } }));
+          if (client) { try { const r = await client.from('support_tickets').insert([{ order_code: state.activeIssueCode, message: msg }]); if (r && r.error) enqueueSync({ table: 'support_tickets', payload: { order_code: state.activeIssueCode, message: msg } }); } catch { enqueueSync({ table: 'support_tickets', payload: { order_code: state.activeIssueCode, message: msg } }); } }
         } else enqueueSync({ table: 'support_tickets', payload: { order_code: state.activeIssueCode, message: msg } });
         $('issueSheet').classList.remove('open');
         toast('Sorun bildirildi');
@@ -1995,7 +1996,7 @@
         const msg = '[Kurye Geri Bildirim • ' + (state.profile.name || 'Kurye') + '] ' + txt;
         if (navigator.onLine) {
           const client = await ensureSupabase();
-          if (client) await client.from('support_tickets').insert([{ order_code: 'KURYE-FB', message: msg }]).catch(() => enqueueSync({ table: 'support_tickets', payload: { order_code: 'KURYE-FB', message: msg } }));
+          if (client) { try { const r = await client.from('support_tickets').insert([{ order_code: 'KURYE-FB', message: msg }]); if (r && r.error) enqueueSync({ table: 'support_tickets', payload: { order_code: 'KURYE-FB', message: msg } }); } catch { enqueueSync({ table: 'support_tickets', payload: { order_code: 'KURYE-FB', message: msg } }); } }
         } else enqueueSync({ table: 'support_tickets', payload: { order_code: 'KURYE-FB', message: msg } });
         $('inpFeedback').value = ''; toast('Geri bildirim gönderildi');
       });
@@ -2004,7 +2005,7 @@
         const diag = '[Diag • ' + (state.profile.name || 'Kurye') + ' • Kuyruk:' + state.syncQueue.length + '] ' + (state.errLog.slice(0, 6).join(' | ') || 'Hata yok');
         if (navigator.onLine) {
           const client = await ensureSupabase();
-          if (client) await client.from('support_tickets').insert([{ order_code: 'KURYE-DIAG', message: diag }]).catch(() => {});
+          if (client) { try { await client.from('support_tickets').insert([{ order_code: 'KURYE-DIAG', message: diag }]); } catch {} }
         }
         toast('Destek paketi gönderildi');
       });
@@ -2081,5 +2082,6 @@
       if (!state.profile.name || !state.profile.phone) setTimeout(openProfileSheet, 350);
     })();
   </script>
+  <script src="./sarga-bridge.js"></script>
 </body>
 </html>
