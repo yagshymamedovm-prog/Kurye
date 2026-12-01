@@ -1312,10 +1312,9 @@
             o.items.map((it, i) => {
               const key = it.id || String(i);
               const isRet = retList.includes(key);
-              const isChk = !isRet && checkedList.includes(i);
               return '<label class="item-row' + (isRet ? ' ret' : '') + '">' +
                 '<span style="display:inline-flex;align-items:center;gap:6px;">' +
-                  '<input type="checkbox" class="item-chk" data-chk-order="' + esc(o.code) + '" data-chk-idx="' + i + '" data-chk-key="' + esc(key) + '"' + (!isRet && (isChk || !isWay) ? ' checked' : '') + ' />' +
+                  '<input type="checkbox" class="item-chk" data-chk-order="' + esc(o.code) + '" data-chk-idx="' + i + '" data-chk-key="' + esc(key) + '"' + (!isRet ? ' checked' : '') + ' />' +
                   '<b>' + Number(it.qty || 1) + '×</b> ' + esc(it.title) +
                 '</span>' +
                 '<span>' + fmt(Number(it.price || 0) * Number(it.qty || 1)) + '</span>' +
@@ -1584,89 +1583,105 @@
       }
 
       async function updateStatus(code, next) {
-        if (next === 'onway') {
-          if (!state.profile.name || !state.profile.phone) {
-            openProfileSheet();
-            toast('Önce kurye profilinizi kaydedin');
-            return;
-          }
-          const { onway } = getBuckets();
-          const cap = VEH_CAPS[state.vehIdx] || 3;
-          if (onway.length >= cap) {
-            toast('Araç kapasitesi dolu (' + cap + ' paket)');
-            return;
+        try {
+          if (next === 'onway') {
+            if (!state.profile.name || !state.profile.phone) {
+              openProfileSheet();
+              toast('Önce kurye profilinizi kaydedin');
+              return;
+            }
+            const { onway } = getBuckets();
+            const cap = VEH_CAPS[state.vehIdx] || 3;
+            if (onway.length >= cap) {
+              toast('Araç kapasitesi dolu (' + cap + ' paket)');
+              return;
+            }
           }
           if (!state.claimedCodes.includes(code)) {
             state.claimedCodes.unshift(code);
             saveJSON(K.CLAIMED, state.claimedCodes.slice(0, 120));
           }
-        }
 
-        const ord = state.orders.find(x => x.code === code);
-        if (next === 'delivered' && ord) {
-          const ins = inspectOrderItems(ord);
-          const adj = state.adjustments[code] || {};
-          if (ins.needsId && !adj.idChecked) { toast('+18 Kimlik Kontrolü kutusunu onaylayın'); return; }
-          if (ins.hasDeposit && !adj.depChecked) { toast('Boş Damacana / Depozito onayını işaretleyin'); return; }
-        }
+          const ord = state.orders.find(x => x.code === code);
+          if (next === 'delivered' && ord) {
+            const ins = inspectOrderItems(ord);
+            const adj = state.adjustments[code] || {};
+            if (ins.needsId && !adj.idChecked) { toast('+18 Kimlik Kontrolü kutusunu onaylayın'); return; }
+            if (ins.hasDeposit && !adj.depChecked) { toast('Boş Damacana / Depozito onayını işaretleyin'); return; }
+          }
 
-        const photo = state.photos[code] || '';
-        const netTot = ord ? calcNetTotal(ord) : undefined;
-        const payload = { status: next };
-        const fallbackPayload = { status: next };
-        if (next === 'onway') {
-          payload.courier_name = state.profile.name;
-          payload.courier_phone = state.profile.phone;
-          payload.courier_lat = state.curLat;
-          payload.courier_lng = state.curLng;
-        }
-        if (next === 'delivered') {
-          if (photo) { payload.delivery_photo = photo; fallbackPayload.delivery_photo = photo; }
-          if (netTot !== undefined) { payload.total = netTot; fallbackPayload.total = netTot; }
-          delete state.waitStartTs[code];
-          saveJSON(K.WAIT_TS, state.waitStartTs);
-        }
+          const photo = state.photos[code] || '';
+          const netTot = ord ? calcNetTotal(ord) : undefined;
+          const payload = { status: next };
+          const fallbackPayload = { status: next };
+          if (next === 'onway') {
+            payload.courier_name = state.profile.name;
+            payload.courier_phone = state.profile.phone;
+            payload.courier_lat = state.curLat;
+            payload.courier_lng = state.curLng;
+          }
+          if (next === 'delivered') {
+            payload.delivered_at = new Date().toISOString();
+            if (state.profile.name) payload.courier_name = state.profile.name;
+            if (state.profile.phone) payload.courier_phone = state.profile.phone;
+            if (photo) payload.delivery_photo = photo;
+            if (netTot !== undefined) payload.total = netTot;
+            delete state.waitStartTs[code];
+            saveJSON(K.WAIT_TS, state.waitStartTs);
+          }
 
-        if (navigator.onLine) {
-          const client = await ensureSupabase();
-          if (client) {
-            let res = { error: true }; try { res = await client.from('orders').update(payload).eq('code', code); } catch {}
-            if (res && res.error) {
-              let r2 = { error: true }; try { r2 = await client.from('orders').update(fallbackPayload).eq('code', code); } catch {}
-              if (r2 && r2.error) enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
+          let dbErrMsg = '';
+          if (navigator.onLine) {
+            const client = await ensureSupabase();
+            if (client) {
+              let res = { error: true }; try { res = await client.from('orders').update(payload).eq('code', code); } catch (e) { res = { error: e }; }
+              if (res && res.error) {
+                let r2 = { error: true }; try { r2 = await client.from('orders').update(fallbackPayload).eq('code', code); } catch (e) { r2 = { error: e }; }
+                if (r2 && r2.error) {
+                  dbErrMsg = r2.error.message || 'Sunucu güncelleme hatası';
+                  logError('UpdateStatus', dbErrMsg);
+                  enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
+                }
+              }
+            } else {
+              enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
             }
           } else {
             enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
           }
-        } else {
-          enqueueSync({ table: 'orders_update', code, payload, fallbackPayload });
-        }
 
-        try {
-          const loc = JSON.parse(localStorage.getItem(K.ORDERS) || '[]');
-          const hit = loc.find(x => x.code === code);
-          if (hit) {
-            hit.status = next;
-            if (next === 'onway') { hit.courierName = state.profile.name; hit.courierPhone = state.profile.phone; }
-            if (next === 'delivered') {
-              if (photo) hit.deliveryPhoto = photo;
-              if (netTot !== undefined) hit.total = netTot;
-              hit.thankYouReady = true;
+          try {
+            const loc = JSON.parse(localStorage.getItem(K.ORDERS) || '[]');
+            const hit = loc.find(x => x.code === code);
+            if (hit) {
+              hit.status = next;
+              if (state.profile.name) hit.courierName = state.profile.name;
+              if (state.profile.phone) hit.courierPhone = state.profile.phone;
+              if (next === 'delivered') {
+                if (photo) hit.deliveryPhoto = photo;
+                if (netTot !== undefined) hit.total = netTot;
+                hit.thankYouReady = true;
+              }
+              localStorage.setItem(K.ORDERS, JSON.stringify(loc));
             }
-            localStorage.setItem(K.ORDERS, JSON.stringify(loc));
+          } catch {}
+
+          if (ord) {
+            ord.status = next;
+            if (state.profile.name) ord.courierName = state.profile.name;
+            if (state.profile.phone) ord.courierPhone = state.profile.phone;
+            if (photo) ord.deliveryPhoto = photo;
+            saveJSON(K.CACHE, state.orders);
           }
-        } catch {}
+          try { syncBc && syncBc.postMessage({ ts: Date.now(), from: 'courier' }); } catch {}
 
-        if (ord) {
-          ord.status = next;
-          if (photo) ord.deliveryPhoto = photo;
-          saveJSON(K.CACHE, state.orders);
+          if (next === 'onway') { state.tab = 'onway'; toast(dbErrMsg ? ('Kuyruğa alındı: ' + dbErrMsg) : 'Paket üzerinize alındı'); }
+          else if (next === 'delivered') { state.tab = 'done'; toast(dbErrMsg ? ('Kuyruğa alındı: ' + dbErrMsg) : 'Teslimat tamamlandı'); }
+          render();
+        } catch (err) {
+          logError('updateStatus', err);
+          toast('İşlem hatası: ' + (err?.message || String(err)));
         }
-        try { syncBc && syncBc.postMessage({ ts: Date.now(), from: 'courier' }); } catch {}
-
-        if (next === 'onway') { state.tab = 'onway'; toast('Paket üzerinize alındı'); }
-        else if (next === 'delivered') { toast('Teslimat tamamlandı'); }
-        render();
       }
 
       function toggleLiveGps() {
@@ -2057,7 +2072,7 @@
       if (syncBc) syncBc.onmessage = () => loadOrders();
 
       if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-        navigator.serviceWorker.register('./kurye-sw.js').then(reg => {
+        navigator.serviceWorker.register('./kurye-sw.js').then(reg => { try { reg.update(); } catch {} 
           if (reg.waiting) { state.swWaiting = reg.waiting; $('updStrip').classList.add('show'); }
           reg.addEventListener('updatefound', () => {
             const nw = reg.installing;
